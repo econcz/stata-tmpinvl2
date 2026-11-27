@@ -1,29 +1,31 @@
-*! version 1.1.0  20nov2025  I I Bolotov
+*! version 2.0.0  27nov2026  I I Bolotov
 program define tmpinvl2, eclass byable(recall)
 	version 15.1
 	/*
-		The Tabular Matrix Problems via Pseudoinverse Estimation (TMPinv) is a  
-		two-stage estimation method that reformulates structured table-based    
-		systems - such as allocation problems, transaction matrices, and        
+		The Tabular Matrix Problems via Pseudoinverse Estimation (TMPinv) is a
+		two-stage estimation method that reformulates structured table-based
+		systems - such as allocation problems, transaction matrices, and
 		input–output tables - as structured least-squares problems. Based on the
 		Convex Least Squares Programming (CLSP) framework, TMPinv solves systems
 		with row and column constraints, block structure, and optionally reduced
-		dimensionality by (1) constructing a canonical constraint form and      
-		applying a pseudoinverse-based projection, followed by (2) a second     
-		pseudoinverse estimation to improve fit, coherence, and achieve Ridge-  
-		style regularization (based on the pure Stata/Mata CLSP implementation).
+		dimensionality by (1) constructing a canonical constraint form and
+		applying a pseudoinverse-based projection, with the bounds on the cells
+		enforced exactly, followed by (2) a verified Ridge-type correction (the
+		pure Stata/Mata CLSP implementation, clspl2). The reduced model is
+		estimated by block-coordinate (Gauss–Seidel) sweeps, as in pytmpinv
+		5.0.0.
 
-		Author: Ilya Bolotov, MBA, Ph.D.                                        
-		Date: 20 August 2025                                                    
+		Author: Ilya Bolotov, MBA, Ph.D.
+		Date: 27 November 2026
 	*/
 	tempname vars
-	// check for third-party packages from SSC                                  
+	// check for third-party packages from SSC
 	cap which clspl2
 	if _rc {
 		di as err "clspl2 not found; install from SSC"
 		exit 499
 	}
-	// replay last result                                                       
+	// replay last result
 	if replay() {
 		if _by() {
 			error 190
@@ -38,18 +40,24 @@ program define tmpinvl2, eclass byable(recall)
 		clspl2										   // print summary
 		exit 0
 	}
-	// syntax                                                                   
+	// syntax
 	syntax																	///
 	[anything] [if] [in], [													///
 		REDuced(int -1) BROW(string) BCOL(string) BVAL(string)				///
 		Slackvars(string) MODel(string) i(int 1) j(int 1) ZERODiagonal		///
-		SYMmetric LOWERbound(numlist miss) UPPERbound(numlist miss)			///
-		REPLACEvalue(numlist miss max=1) r(passthru) Z(passthru)			///
-		RCOND(passthru) TOLerance(real -1) ITERationlimit(int 1)			///
-		noFINAL CONDTOLerance(passthru) SAving(string) *					///
+		EXACTdiagonal SYMmetric LOWERbound(numlist miss)					///
+		UPPERbound(numlist miss) REPLACEvalue(numlist miss max=1)			///
+		KEEPestimates noSLACKSign SCALE SWEEPlimit(int 100) r(int 1)		///
+		Z(name) RCOND(real 0) TOLerance(real -1) ITERationlimit(int 0)		///
+		noFINAL																///
+		CONDTOLerance(real 1e-14) SAving(string) *							///
 	]
-	// adjust and preprocess options for the TMPinvL2 Mata code                 
-	loc options              `"`options'    reduced(`reduced')"'
+	// adjust and preprocess options for the TMPinvL2 Mata code
+	if (`"`options'"' != "" & ! ustrregexm(`"`anything'"', "^estat", 1))      {
+		di as err `"option `options' not allowed"'
+		exit 198
+	}
+	loc options             `"`options'    reduced(`reduced')"'
 	if           ustrregexm( `"`anything'"',       "^estat",     1)           {
 		_estat `=ustrregexrf(`"`anything'"',       "^estat", "", 1)', `options'
 		exit 0
@@ -58,13 +66,20 @@ program define tmpinvl2, eclass byable(recall)
 		cap numlist          `"`anything'"',       int range(>=1) min(2) max(2)
 		if _rc             == 125 {
 			di as err                 "Each reduced block must be at "		///
-									  "least (3, 3) to allow a solvable "	///
-									  "CLSP submatrix with a slack "		///
-									  "(surplus) structure"
+									  "least (3, 3), i.e. 2×2 data blocks."
 			exit 198
 		}
-		else if _rc exit _rc
+		else if _rc {
+			di as err                 "reduced must be a pair of whole "	///
+									  "numbers (rows, columns), each ≥ 3."
+			exit 198
+		}
 		mata:    rm_list   =          strtoreal(tokens("`r(numlist)'"));
+		mata:    if (any(rm_list :< 3)) {                                   ///
+			         errprintf("Each reduced block must be at least (3, " + ///
+			                   "3), i.e. 2×2 data blocks.\n");              ///
+			         exit(198);                                             ///
+			     };;
 		loc      full                 "False"
 	}
 	else                                                                      {
@@ -72,7 +87,7 @@ program define tmpinvl2, eclass byable(recall)
 		loc      full                 "True"
 	}
 	if ("`brow'" == ""            |  "`bcol'"                == "")           {
-		di as err                     "both options brow() and bcol() required"
+		di as err                     "Both b_row and b_col must be provided."
 		exit 198
 	}
 	if ("`brow'"                                             != "")           {
@@ -101,8 +116,7 @@ program define tmpinvl2, eclass byable(recall)
 	}
 	if ("`bval'"                                             != "")           {
 		if ("`model'"                                        == "")           {
-			di as err                 "Both options model() and bval() "	///
-									  "required"
+			di as err                 "Both M and b_val must be defined."
 			exit 198
 		}
 			   cap unab varlist :     `bval',      max(1)
@@ -128,35 +142,54 @@ program define tmpinvl2, eclass byable(recall)
 	}
 	if ("`model'"                                            != "")           {
 		if ("`bval'"                                         == "")           {
-			di as err                 "Both options model() and bval() "	///
-									  "required"
+			di as err                 "Both M and b_val must be defined."
+			exit 198
+		}
+			   cap unab varlist :     `model'
+		if _rc cap conf mat           `model'
+		else       loc  model         `varlist'
+		if _rc                                                                {
+			di as err                 "model: `model'"
+			di as err                 "invalid varlist or matrix"
 			exit 198
 		}
 	}
-	if (`i' <  0            | `j'            <  0)                            {
-		di as err "i() and j() must be non-negative"
+	if (`i' <  1            | `j'            <  1)                            {
+		di as err "i must be a positive whole number."
 		exit 198
 	}
-	if ("`lowerbound'"                                       != "")           {
-		numlist " `lowerbound'",  miss
-		mata:      lowerbound =   colshape(strtoreal(tokens("`r(numlist)'")),1)
-	}
-	else    mata:  lowerbound =   J(1,1,.)
-	if ("`upperbound'"                                       != "")           {
-		numlist " `upperbound'",  miss
-		mata:      upperbound =   colshape(strtoreal(tokens("`r(numlist)'")),1)
-	}
-	else    mata:  upperbound =   J(1,1,.)
-	if (`iterationlimit'                     <  1)                            {
-		di as err "r() and iterationlimit() must be at least 1"
+	if ("`zerodiagonal'" != ""    &  "`exactdiagonal'"       != "")           {
+		di as err "must specify either zerodiagonal or exactdiagonal option"
 		exit 198
 	}
-	if ! (`tolerance' == -1 | (`tolerance' >= 0 & `tolerance' < 1))           {
-		di as err "tolerance() must be -1 or lie in [0,1)"
+	if ("`replacevalue'" != ""    &  "`keepestimates'"       != "")           {
+		di as err "must specify either replacevalue() or keepestimates option"
 		exit 198
 	}
+	if (`r' <  1 | `iterationlimit' <  0 | `sweeplimit'       <  1)           {
+		di as err "r() and sweeplimit() must be at least 1, "				///
+		          "iterationlimit() non-negative"
+		exit 198
+	}
+	if ("`z'"                                                != "")         ///
+	conf mat  `z'
+	if ! (`rcond'     == -1 | (`rcond'     >= 0 & `rcond'     < 1))           {
+		di as err "rcond() must be -1 or lie in [0,1)"
+		exit 198
+	}
+	if ! (`tolerance' == -1 | (`tolerance' >  0 & `tolerance' < 1))           {
+		di as err "tolerance() must be -1 or lie in (0,1)"
+		exit 198
+	}
+	tempfile             fit                           // the id of the fit
+	glo   tmpinvl2_fits  =  0$tmpinvl2_fits   +   1    // survives clear all
+	mata: st_local("fit_id", ustrregexra(pathbasename(st_local("fit"))   +  ///
+	                         "_$tmpinvl2_fits" + "_"                     +  ///
+	                         c("current_date") + c("current_time"),         ///
+	                         "[^A-Za-z0-9]", "_"))
+	loc   saving           `saving'                    // strip the quotes
 	if (`"`saving'"'                                         == "")           {
-		loc saving       tmpinvl2
+		mata: st_local("saving", pathjoin(c("tmpdir"), "tmpinvl2_`fit_id'"))
 	}
 	sca                 `vars'    = ""				   // markout [if] [in]
 	foreach name in     `slackvars' `model' `brow' `bcol' `bval'              {
@@ -190,7 +223,7 @@ program define tmpinvl2, eclass byable(recall)
 		mata: if (J(0,0,.)        !=      st_matrix("`bval'"             )) ///
 			  b3 =                        st_matrix("`bval'"              );;
 	}
-	mata:     S = J(rows(b1)+rows(b2),0,0)
+	mata:     S  =J(0,0,.)
 	if  "`slackvars'"    != ""                                                {
 		mata: if (! hasmissing( _st_varindex(tokens("`slackvars'"      )))) ///
 			  S =   st_data(.,  _st_varindex(tokens("`slackvars'"      )),  ///
@@ -206,237 +239,73 @@ program define tmpinvl2, eclass byable(recall)
 		mata: if (J(0,0,.)        !=      st_matrix("`model'"            )) ///
 			  M =                         st_matrix("`model'"             );;
 	}
-	mata: symmetric      = "`symmetric'"    != ""                    ?  1 :  0
-	mata: replace_value  =   strtoreal(     "`replacevalue'"              );
-	mata:         st_local(  "tolerance",    `tolerance'             >= 0 ? ///
-		                                      strofreal(`tolerance')      : ///
-		                                      strofreal(sqrt(epsilon(1))) );
-	loc   iterationlimit = cond(`iterationlimit' <  ., `iterationlimit',    50)
-	// estimate with the help of the TMPinvL2 Mata code                         
-	mata:         st_local(  "m",             strofreal(rows(b1) *  `i'));  ///
-		          st_local(  "p",             strofreal(rows(b2) *  `j'));
-	mata:         st_local(  "m_subset",      rm_list[1] < .              ? ///
-		                                      strofreal(rm_list[1] - 1)   : ///
-		                                      strofreal(            `m'));  ///
-	mata:         st_local(  "p_subset",      rm_list[2] < .              ? ///
-		                                      strofreal(rm_list[2] - 1)   : ///
-		                                      strofreal(            `p'));
-	mata:         st_local(  "model_n",       "`full'"    =="False"       ? ///
-		                      strofreal(ceil(`m'/`m_subset')              * ///
-		                                ceil(`p'/`p_subset'))    :  "1");   ///
-		      if (rows(upperbound) > 1 & rows(upperbound) !=(n= `m'*`p')  | ///
-		          rows(lowerbound) > 1 & rows(lowerbound) != n)           { ///
-		          errprintf("Bounds length ("+strofreal(rows(lowerbound)) + ///
-		                    ","              +strofreal(rows(upperbound)) + ///
-		                    ") does not match number of variables "       + ///
-		                    strofreal(n)      +                "\n"     );  ///
-		          exit(198);                                                ///
-		      };; h      = rows(upperbound) == 1 ?    J(n,1, upperbound)    ///
-		                                         :           upperbound;    ///
-		          l      = rows(lowerbound) == 1 ?    J(n,1, lowerbound)    ///
-		                                         :           lowerbound;
-						   /* perform bound-constrained iterative refinement */
-	forval   _ =                                      1/`iterationlimit'      {
-		mata:     C      = J(0,0,.); S_iter =J(0,0,.); M_iter2= J(0,0,.);   ///
-			      b1_iter= J(0,1,.); b2_iter=J(0,1,.); b3_iter= J(0,1,.);   ///
-			      b4_iter= J(0,1,.);
-		if (`_'>  1      &    "`lowerbound'`upperbound'" != "")               {
-			mata: result = colshape(X,                                1);   ///
-				  M_idx  = selectindex((result :>= l :- `tolerance'   )  :& ///
-				                       (result :<= h :+ `tolerance'   ));   ///
-				  M      = I(n)  [M_idx,.];            /* overwrite M    */ ///
-				  b3     = result[M_idx,.];            /* overwrite b3   */ ///
-				  if (rows(M_idx) == n) (void) _stata("continue, break",1);;
-		}
-		else																///
-		mata:     X      = J(`m',`p',.);                                    ///
-						   /* perform full or reduced estimation             */
-		if (`m_subset'   < `m' | `p_subset'   < `p'           )               {
-			mata: if ("`zerodiagonal'"      != ""             )           { ///
-				      M_diag = J(min((`m',`p')),       n,0);                ///
-				      b_diag = J(min((`m',`p')),       1,0);                ///
-				      for (k = 1; k <= min((`m',`p')); k++)                 ///
-				      M_diag[k,(k-1)*`p'+k] = 1; tmp =    .;                ///
-				      M_iter =_uniqrows_tagindex(M!=J(0,0,.)              ? ///
-				                                 M\M_diag  :  M_diag, tmp); ///
-				      b3     =                            (b3\b_diag)[tmp]; ///
-				  } else                         M_iter = M;                ///
-				  if (M_iter != J(0,0,.)                      )           { ///
-				      if ( ! (all((M_iter:==0):|(M_iter:==1))             & ///
-				              all(rowsum(M_iter)       :==1)              & ///
-				              all(colsum(M_iter)       :<=1)) )           { ///
-				          errprintf("M must be a unique row subset of "   + ///
-				                    "the  identity matrix in the "        + ///
-				                                      "reduced model\n"  ); ///
-				          exit(198);                                        ///
-				      };;                                                   ///
-				      X_true = J(1*`m',`p',.);                              ///
-				      for (idx = 1; idx <=  rows(M_iter);idx++)           { ///
-				          col  =    max((1..cols(M_iter))                :* ///
-				                                (M_iter[ idx,.]:==  1 )  ); ///
-				          X_true[   floor((col-1)/`p')+1,mod(col-1,`p')+1]= ///
-				                                                   b3[idx]; ///
-				      };;                                                   ///
-				  };;                                                       ///
-				  if (        "`lowerbound'`upperbound'" != "")           { ///
-				      X_lim  = J(2*`m',`p',.);                              ///
-				      for (idx = 1; idx <=  rows(C=I(n));idx++)           { ///
-				          col  =    max((1..cols(C)):*(C[idx,.]:==  1 )  ); ///
-				          X_lim[    floor((col-1)/`p')+1,mod(col-1,`p')+1]= ///
-				                                                    h[idx]; ///
-				          X_lim[`m'+floor((col-1)/`p')+1,mod(col-1,`p')+1]= ///
-				                                                    l[idx]; ///
-				      };;                                                   ///
-				  };;                                                       ///
-				  if (S      != J(0,0,.) & any(S :!= 0)                   & ///
-				                              `_' == 1        )           { ///
-				      displayas( "txt"                                   ); ///
-				      printf("Warning: User-provided S is ignored "       + ///
-				                           "in the reduced model\n"      ); ///
-				  };;
-		}
-		loc       model_i=                           0
-		forval    rblock =                      1/`= ceil(`m'/`m_subset' )'   {
-		forval    cblock =                      1/`= ceil(`p'/`p_subset' )'   {
-		tempname  b c s M
-		if (`m_subset'   < `m' | `p_subset'   < `p'           )               {
-			mata: m_start=(`rblock'-1) * `m_subset'+ 1;                     ///
-				  m_end  =min((m_start + `m_subset'- 1,   `m'));            ///
-				  p_start=(`cblock'-1) * `p_subset'+ 1;                     ///
-				  p_end  =min((p_start + `p_subset'- 1,   `p'));            ///
-				  S_iter =  I((m_iter=m_end-m_start+ 1)                   + ///
-				              (p_iter=p_end-p_start+ 1)       );            ///
-				  b1_iter=  b1[m_start :: m_end];                           ///
-				  b2_iter=  b2[p_start :: p_end];                           ///
-				  if (M_iter != J(0,0,.)                      )           { ///
-				      subset =  colshape(X_true[   m_start::    m_end,      ///
-				                                   p_start..    p_end], 1); ///
-				      if (any((nempty=    subset   :<.)      ))           { ///
-				          b3_iter=        select(subset,       nempty);     ///
-				          M_iter2= I(rows(subset))[selectindex(nempty), .]; ///
-				      } else                                              { ///
-				          b3_iter= J(0,1,.);                                ///
-				          M_iter2= J(0,0,.);                                ///
-				      };                                                    ///
-				  };;                                                       ///
-				  if (        "`lowerbound'`upperbound'" != "")           { ///
-				      subset =  colshape(X_lim[    m_start::    m_end,      ///
-				                                   p_start..    p_end]    \ ///
-				                         X_lim[`m'+m_start::`m'+m_end,      ///
-				                                   p_start..    p_end], 1); ///
-				      if (any((nempty=    subset   :<.)      ))           { ///
-				          b4_iter=        select(subset,       nempty);     ///
-				          C      = (J(2,1,I((k=rows(subset)/2))        ))[  ///
-				                                   selectindex(nempty), .]; ///
-				          S      = (I(k),   J(k,k,0)\         J(k,k,0),     ///
-				                   -I(k)         )[selectindex(nempty), .]; ///
-				          S_iter = (S_iter, J(rows(S_iter), cols(S),0)    \ ///
-				                            J(rows(S), cols(S_iter),0),     ///
-				                    S                                    ); ///
-				      } else                                              { ///
-				          b4_iter= J(0,1,.);                                ///
-				          C      = J(0,0,.);                                ///
-				      };                                                    ///
-				  };;
-		}
-		else {
-			mata: m_iter =      `m';                                        ///
-				  p_iter =      `p';                                        ///
-				  M_iter2=M;     b1_iter= b1; b2_iter= b2; b3_iter= b3;     ///
-				  if (        "`lowerbound'`upperbound'" != "")           { ///
-				          b4_iter=        select( (blim=h\l),blim :<.);     ///
-				          C      =        select(J(2,1,I(n)),blim :<.);     ///
-				          S_iter = (S,    J(rows(S),2*n,0)\( Slim=          ///
-				                          J(n,cols(S),0),I(n),J(n,n,0)    \ ///
-				                          J(n,cols(S)+n,0),                 ///
-				                         -I(n))[selectindex(blim :< .),.]); ///
-				 };;
-		}
-			mata: if (b1_iter== J(0,1,.) & b2_iter== J(0,1,.) )           { ///
-				      errprintf("RHS error: brow() and bcol() are "       + ///
-				                                   "misspecified\n"      ); ///
-				      exit(198);                                            ///
-				  };;                                   /* blim first */    ///
-				      st_matrix("`b'",   b1_iter\b2_iter\b4_iter\b3_iter ); ///
-				      st_matrix("`c'",   C                               ); ///
-				      st_matrix("`s'",   select(S_iter,                     ///
-				                         colsum(S_iter)      :!=       0)); ///
-				      st_matrix("`M'",   M_iter2                         );
-			mata:     st_local(  "u",    strofreal(m_iter               )); ///
-				      st_local(  "v",    strofreal(p_iter               )); ///
-				      st_local(  "c",    st_matrix("`c'")     != J(0,0,.) ? ///
-				                         "   const( `c' )" :  ""         ); ///
-				      st_local(  "s",    st_matrix("`s'")     != J(0,0,.) ? ///
-				                         "   slack( `s' )" :  ""         ); ///
-				      st_local(  "M",    st_matrix("`M'")     != J(0,0,.) ? ///
-				                         "   model( `M' )" :  ""         );
-			eret loc cmdline   tmpinvl2 `0'
-			eret loc cmd       tmpinvl2
-			eret loc estat_cmd tmpinvl2 estat
-			eret loc title     TMPinv estimation
-			eret loc full     `full'
-			eret loc model_n  `model_n'
-			if "`full'"        == "False"									///
-			eret loc model_i   =`model_i' + 1
-				 loc model_i   = cond("`e(model_i)'" != "", "`e(model_i)'", ///
-															"  `model_i' "  )
-			if "`full'"        == "False"									///
-			eret loc reduced   = ustrregexra(`"`saving'"',  "[.]ster", "", 1)
-			qui  clspl2 ap,    b(`b') `c' `s' `M' m(`u') p(`v') i(`i') j(`j')/*
-							*/`=cond("`full'"!="False","`zerodiagonal'","")' /*
-							*/`r' `z' `rcond'  tol(`tolerance')              /*
-							*/ iter(`iterationlimit') `final' `condtolerance'/*
-							*/ nested  x
-			if "`full'"        == "False"									///
-			qui  est  save   "`e(reduced)'",								///
-							  `=cond("`model_i'"=="1","replace","append")'
-			if "`full'"        == "False"									///
-			mata: X[m_start::m_end,p_start..p_end] = st_matrix("e(X)");
-			else															///
-			mata: X            =                     st_matrix("e(X)");
-			if "`full'"        != "False"            continue, break
-		}
-		}
-			mata: X            =       ("`symmetric'" == "" ? X  : 0.5*(X+X'));
+	mata:     Z  =J(0,0,.)
+	if  "`z'"            != ""                                                {
+		mata: if (J(0,0,.)        !=      st_matrix("`z'"                )) ///
+			  Z  =                        st_matrix("`z'"                 );;
 	}
-						   /* replace out-of-bound values with replace_value */
-	if (                       "`lowerbound'`upperbound'"!= "")             ///
-	mata:         X      = colshape(X,                       1);            ///
-		          idx    = selectindex((X :< l :- `tolerance')           :| ///
-		                               (X :> h :+ `tolerance'));            ///
-		          X[rows(idx) ? idx : J(0,1,.)]                           = ///
-		          J(rows(idx),1,replace_value);                             ///
-		          X      = colshape(X,`p');
-						   /* ensure the result is properly stored           */
-	if     "`full'" == "False"  tempfile  tmpf
-	forval        i      =                      1/`e(model_n)'                {
-		if "`full'" == "False"  qui est use      "`e(reduced)'",   number(`i')
-		mata:         st_matrix("e(X)", "`symmetric'" == "" ? X  : 0.5*(X+X'));
-		if "`full'" == "False"  qui est save      `tmpf',					///
-										 `=cond("`i'"=="1","replace","append")'
+	mata: lowerbound     =  J(0,1,.)
+	mata: upperbound     =  J(0,1,.)
+	if ("`lowerbound'"                                       != "")         ///
+	mata: lowerbound     =  strtoreal(tokens("`lowerbound'"))'
+	if ("`upperbound'"                                       != "")         ///
+	mata: upperbound     =  strtoreal(tokens("`upperbound'"))'
+	// estimate with the help of the TMPinvL2 Mata code
+	mata: _tmpinvl2_X    =  .; _tmpinvl2_R = .; _tmpinvl2_n = .
+	mata: _tmpinvl2_M    =  _tmpinvl2(colshape(b1,1), colshape(b2,1), S, M, ///
+		                    colshape(b3,1), `i', `j',                       ///
+		                    "`zerodiagonal'" != "", "`exactdiagonal'" != "", ///
+		                    rm_list, "`symmetric'" != "", lowerbound,       ///
+		                    upperbound, "`keepestimates'" != "",            ///
+		                    strtoreal("`replacevalue'"),                    ///
+		                    "`slacksign'" == "noslacksign" ? 0 : .,         ///
+		                    `r', Z, `rcond',                                ///
+		                    `tolerance' > 0 ? `tolerance' : .,              ///
+		                    `iterationlimit' ? `iterationlimit' : .,        ///
+		                    "`final'" != "" ? 0 : 1, `condtolerance',       ///
+		                    "`scale'" != "", `sweeplimit', _tmpinvl2_X,     ///
+		                    _tmpinvl2_R, _tmpinvl2_n)
+	mata:         st_local(  "model_n",       strofreal(cols(_tmpinvl2_M)))
+	mata:         st_local(  "sweeps",        strofreal(_tmpinvl2_n      ))
+	// post the (block) models with the help of clspl2
+	forval   k   =                                    1/`model_n'             {
+		mata: CLSP           = _tmpinvl2_get(_tmpinvl2_M, `k')
+		eret loc cmdline   tmpinvl2 `0'
+		eret loc cmd       tmpinvl2
+		eret loc estat_cmd tmpinvl2 estat
+		eret loc title     TMPinv estimation
+		eret loc full     `full'
+		eret loc model_n  `model_n'
+		eret loc model_i  `k'
+		eret loc sweeps   `sweeps'
+		if "`full'"        == "False"										///
+		eret loc reduced   = ustrregexra(`"`saving'"',  "[.]ster", "", 1)
+		qui  clspl2 ap,    post nested x esample(`touse')
+		mata:     st_matrix("e(X)",               _tmpinvl2_X)
+		mata:     st_matrix("e(replaced)",        _tmpinvl2_R)
+		eret loc fit_id   `fit_id'
+		if "`full'"        == "False"										///
+		qui  est  save   "`e(reduced)'",									///
+						  `=cond("`k'"=="1","replace","append")'
 	}
-	if     "`full'" == "False"  copy     `tmpf'  "`e(reduced)'.ster", replace
-						   /* update the result and display its summary      */
+	// update the result and display its summary
 	_update `reduced'								   // switch result
 	clspl2											   // print summary
-	foreach s in  b1 b2 b3 S M X C S_iter M_iter M_iter2 b1_iter b2_iter    ///
-				  b3_iter b4_iter result M_idx M_diag b_diag X_true X_lim   ///
-				  subset nempty col idx tmp h l lowerbound upperbound       ///
-				  replace_value symmetric rm_list k n blim Slim             ///
-				  m_start m_end p_start p_end m_iter p_iter U hit r           {
+	foreach s in  b1 b2 b3 S M Z rm_list lowerbound upperbound CLSP         ///
+				  _tmpinvl2_M _tmpinvl2_X _tmpinvl2_R _tmpinvl2_n             {
 		cap mata: mata drop  `s'                       // clean up
 	}
 end
 
 program define _estat
 	version 15.1
-	// assert last result                                                       
+	// assert last result
 	cap conf mat e(z)
 	if _rc {
 		di as err "results of tmpinvl2 not found"
 		exit 301
 	}
-	// syntax                                                                   
+	// syntax
 	syntax																	///
 	[anything], [															///
 		REDuced(int -1) *													///
@@ -445,10 +314,15 @@ program define _estat
 	clspl2   estat `=ustrregexrf(`"`anything'"',"^estat","",1)',     `options'
 end
 
-program define _update
+program define _update, eclass
 	version 15.1
 	args reduced
-
+	tempvar  es
+	tempname hold
+	if ("`e(full)'" == "False"                                )               {
+		qui  g    byte    `es'           = e(sample)   // est use clears it
+		_est hold         `hold',          copy		   // the current result
+	}
 	if ("`e(full)'" == "False"          &  "`reduced'"    != ""           & ///
 	    "`reduced'"                     != "`e(model_i)'"     ) {
 		if               abs(`reduced') >   `e(model_n)'  {
@@ -460,43 +334,331 @@ program define _update
 			                                             `reduced'           ))
 	}
 	if ("`e(full)'" == "False"                                )               {
-		mata:     X = st_matrix("e(X)"        );
-		qui  est  use                      "`e(reduced)'", number(`e(model_i)')
-		mata:         st_matrix("e(X)",      X);
-		mata:     mata drop                  X         // clean up
+		loc  block      "`e(fit_id)' `e(model_i)' `e(model_n)'" // requested
+		cap  est  use                      "`e(reduced)'", number(`e(model_i)')
+		if (_rc  |  "`e(fit_id)' `e(model_i)' `e(model_n)'"                 ///
+		         != "`block'"                                     )           {
+			_est unhold   `hold'					   // another fit
+			di as err "`e(reduced)'.ster does not hold the blocks of this "	///
+					  "model (it was overwritten or removed); re-estimate it"
+			exit 498
+		}
+		_est drop         `hold'
+		eret repost,       esample(`es')
 	}
 end
 
-* Mata code ***************                                                     
+* Mata library ************
+version 15.1
+cap mata: st_local("v", clspl2_version())
+if _rc {
+	di as err "lclspl2.mlib 2.0.0 or later not found; install clspl2 from "	///
+			  "SSC and type {bf:mata mlib index}"
+	exit 3499
+}
+
+* Mata code ***************
 version 15.1
 
 loc RS        real scalar
 loc RV        real colvector
+loc RR        real rowvector
 loc RM        real matrix
+loc CR        class CLSPL2 rowvector
 
 mata:
 mata set matastrict on
 
-`RM' _uniqrows_tagindex(`RM' X, `TM' idx)
+`CR' _tmpinvl2(`RV' b_row, `RV' b_col, `RM' S, `RM' M, `RV' b_val,
+			   `RS' i, `RS' j, `RS' zero_diagonal, `RS' exact, `RR' reduced,
+			   `RS' symmetric, `RV' lb0, `RV' ub0, `RS' keep,
+			   `RS' replace_value, `RS' slack_sign, `RS' r, `RM' Z,
+			   `RS' rcond, `RS' tolerance, `RS' iteration_limit, `RS' final,
+			   `RS' cond_tolerance, `RS' scale, `RS' sweep_limit, `RM' X,
+			   `RM' replaced, `RS' sweeps)
 {
 	/*
-		--                                                                      
-		M = `RM' _uniqrows_tagindex(M, tmp)                                     
-		                      -  -                                              
-		unique rows with first-occurrence indices                               
-		                                                                        
-		returns: (uniqrows(X))                                           (k x p)
-	*/
-	`RS' r
-	`RM' U
-	`RV' hit
+		--
+		models = `CR' _tmpinvl2(b_row, b_col, S, M, b_val, ..., X, replaced, n)
+		                      -  -
+		The TMPinv estimator of pytmpinv 5.0.0 on the CLSPL2 Mata class (α = 1).
+		The full model is one AP (TM) fit with the bounds on the cells enforced
+		exactly. The reduced model is estimated by block-coordinate (Gauss–
+		Seidel) sweeps: each block is fitted with the other blocks fixed (the
+		totals minus the sums of the other blocks, its known values and its
+		bounds), starting from the minimum-norm table of the totals clipped to
+		the bounds, until the largest change of a cell is below
+		tolerance·max(1, max|x|) or sweep_limit is reached. The cells of a
+		model whose bounded first step did not converge and the cells that
+		violate their bounds by more than `tolerance` (after symmetrization)
+		are replaced by replace_value (marked in `replaced`), unless keep = 1.
 
-	U   = uniqrows(X)
-	idx = J(0, 1, .)
-	for (r  = 1; r <= rows(U); r++) {
-		hit = selectindex(rowsum(X :!= U[r,.]) :== 0)
-		idx = idx \ hit[1]
+		returns: the (block) models (1 × k), X (m × p), replaced (m × p) and
+		         the number of sweeps (missing in the full model)
+	*/
+	`RS' m, p, n, k, m_sub, p_sub, n_sweep, change, tl, rs, re, cs, ce,
+	     mb, pb, n_b, kb, conv, bounded, nc, sh
+	`RV' lb, ub, cells, vals, bs, lbs, ubs, rr, cc, inb, loc, ss_idx
+	`RM' x_true, n_obs, x, x_rest, x_prev, Ms, blocks, lbm, ubm, M_diag
+	`CR' models
+
+	// (m), (p) Process the parameters, assert conformity, and get dimensions
+	if (rows(b_row) < 2 | rows(b_col) < 2) {
+		errprintf("Minimum length for b_row and b_col is 2.\n")
+		exit(198)
 	}
-	return(U)
+	if (hasmissing(b_row) | hasmissing(b_col)) {
+		errprintf("b_row and b_col must not contain inf or NaN.\n")
+		exit(504)
+	}
+	m = rows(b_row) * i
+	p = rows(b_col) * j
+	n = m * p
+	if (rows(S) & cols(S)) {
+		if (rows(S) != rows(b_row) + rows(b_col)) {
+			errprintf("S must have " + strofreal(rows(b_row) + rows(b_col))    +
+			          " rows.\n")
+			exit(503)
+		}
+		if (! all((S :== -1) :| (S :== 0) :| (S :== 1))                      |
+		    max((colsum(abs(S)), 0)) > 1 | max((rowsum(abs(S)) \ 0)) > 1) {
+			errprintf("S must be a zero-padded subset of ±I.\n")
+			exit(198)
+		}
+	}
+	if (rows(M) & cols(M)) {
+		if (cols(M) != n) {
+			errprintf("M must have exactly " + strofreal(n) + " columns.\n")
+			exit(503)
+		}
+		if (rows(b_val) == 0) {
+			errprintf("Both M and b_val must be defined.\n")
+			exit(198)
+		}
+		if (hasmissing(b_val)) {
+			errprintf("b_val must not contain inf or NaN.\n")
+			exit(504)
+		}
+		if (rows(M) != rows(b_val)) {
+			errprintf("M and b_val must have the same number of rows: "        +
+			          strofreal(rows(M)) + " vs " + strofreal(rows(b_val))     +
+			          ".\n")
+			exit(503)
+		}
+	}
+	// (bounds) One (low, high) pair per cell (. = an unbounded side)
+	lb = rows(lb0) ? lb0 : J(1,1,.)
+	ub = rows(ub0) ? ub0 : J(1,1,.)
+	if (! (rows(lb) == 1 | rows(lb) == n) | ! (rows(ub) == 1 | rows(ub) == n)) {
+		errprintf("Bounds length " + strofreal(max((rows(lb), rows(ub))))      +
+		          " does not match number of variables " + strofreal(n)        +
+		          ".\n")
+		exit(503)
+	}
+	lb = rows(lb) == 1 ? J(n,1,lb) : lb
+	ub = rows(ub) == 1 ? J(n,1,ub) : ub
+	if (any((lb :< .) :& (ub :< .) :& (lb :> ub))) {
+		errprintf("bounds must satisfy low ≤ high.\n")
+		exit(198)
+	}
+	if (exact) {                                       // zero_diagonal='exact'
+		for (k = 1; k <= min((m, p)); k++) {
+			if ((lb[(k-1)*p+k] < . & lb[(k-1)*p+k] > 0)                        |
+			    (ub[(k-1)*p+k] < . & ub[(k-1)*p+k] < 0)) {
+				errprintf("zero_diagonal='exact' requires bounds that admit "  +
+				          "0 on the diagonal.\n")
+				exit(198)
+			}
+			lb[(k-1)*p+k] = 0
+			ub[(k-1)*p+k] = 0
+		}
+	}
+	bounded = any(lb :< .) | any(ub :< .)
+	tl      = tolerance < . ? tolerance : sqrt(epsilon(1))
+	replaced = J(m,p,0)
+
+	// perform full estimation
+	if (reduced[1] >= .) {
+		models = CLSPL2(1)
+		models[1].solve("ap", J(0,0,.), S, M,
+		                b_row \ b_col \ (rows(b_val) ? b_val : J(0,1,.)),
+		                m, p, i, j, zero_diagonal, r, Z, rcond, tolerance,
+		                iteration_limit, final, cond_tolerance,
+		                bounded ? lb : J(0,1,.), bounded ? ub : J(0,1,.),
+		                slack_sign < . ? slack_sign : (rows(S) & cols(S)),
+		                scale)
+		X        = models[1].x
+		replaced = J(m,p, substr(models[1].step1, 1, 13) == "not converged")
+		sweeps   = .
+	}
+
+	// perform reduced estimation by block sweeps
+	else {
+		if (i != 1 | j != 1) {
+			errprintf("Grouped totals (i, j > 1) are not supported in the "    +
+			          "reduced model.\n")
+			exit(198)
+		}
+		if (sweep_limit >= . | sweep_limit < 1                                 |
+		    sweep_limit != trunc(sweep_limit)) {
+			errprintf("sweep_limit must be a positive whole number.\n")
+			exit(198)
+		}
+		m_sub = reduced[1] - 1
+		p_sub = reduced[2] - 1
+		if (zero_diagonal) {                           // not processed by CLSP
+			M_diag = J(min((m, p)), n, 0)
+			for (k = 1; k <= min((m, p)); k++) M_diag[k, (k-1)*p+k] = 1
+			M      = rows(M) & cols(M) ? M \ M_diag : M_diag
+			b_val  = (rows(b_val) ? b_val \ J(min((m, p)),1,0)
+			                      : J(min((m, p)),1,0))
+		}
+		// (cells), (vals) Cell and value of every model row, repeated cells
+		// kept as separate rows; (x_true) their mean, used only as a start
+		cells = J(0,1,.)
+		vals  = J(0,1,.)
+		if (rows(M) & cols(M)) {
+			if (! (all((abs(M) :< 1e-8) :| (abs(M :- 1) :< 1e-8))            &
+			       all(rowsum(abs(M :- 1) :< 1e-8) :== 1))) {
+				errprintf("M must consist of rows of the identity matrix in "  +
+				          "the reduced model.\n")
+				exit(198)
+			}
+			cells = J(rows(M),1,.)
+			for (k = 1; k <= rows(M); k++)
+				cells[k] = selectindex(abs(M[k,.] :- 1) :< 1e-8)[1]
+			vals  = b_val
+		}
+		n_obs  = J(m,p,0)
+		x_true = J(m,p,0)
+		for (k = 1; k <= rows(cells); k++) {
+			rs = floor((cells[k] - 1) / p) + 1
+			cs = mod(cells[k] - 1, p) + 1
+			n_obs[rs,cs]  = n_obs[rs,cs]  + 1
+			x_true[rs,cs] = x_true[rs,cs] + vals[k]
+		}
+		rr = cc = J(0,1,.)                             // no known cells
+		if (rows(cells)) {
+			rr = floor((cells :- 1) :/ p) :+ 1
+			cc = mod(cells :- 1, p) :+ 1
+		}
+		if ((rows(S) & cols(S)) & any(S :!= 0))
+			printf("{txt}note: User-provided S is ignored in the reduced "     +
+			       "model.\n")
+		// (lbm), (ubm) Bounds on the cells
+		lbm = colshape(editmissing(lb, -maxdouble()), p)
+		ubm = colshape(editmissing(ub,  maxdouble()), p)
+		// (x) Start: min-norm fit of the totals, known values, bounds
+		sh  = (sum(b_col) - sum(b_row)) / (m + p)      // LS shift of totals
+		x   = ((b_row :+ sh) :/ p) * J(1,p,1)                               +
+		      J(m,1,1) * ((b_col' :- sh) :/ m)                             :-
+		      ((sum(b_row) + m * sh) / (m * p))        // an outer sum: Mata
+		                                               // does not broadcast
+		                                               // m × 1 with 1 × p
+		for (rs = 1; rs <= m; rs++) {
+			for (cs = 1; cs <= p; cs++) {
+				if (n_obs[rs,cs]) x[rs,cs] = x_true[rs,cs] / n_obs[rs,cs]
+			}
+		}
+		x   = rowmin((rowmax((colshape(x,1), colshape(lbm,1))),
+		              colshape(ubm,1)))
+		x   = colshape(x, p)
+		blocks = J(0,4,.)
+		for (rs = 1; rs <= m; rs = rs + m_sub) {
+			for (cs = 1; cs <= p; cs = cs + p_sub) {
+				blocks = blocks \ (rs, min((rs + m_sub - 1, m)),
+				                   cs, min((cs + p_sub - 1, p)))
+			}
+		}
+		n_b  = rows(blocks)
+		conv = 0
+		// (x) Block-coordinate (Gauss–Seidel) sweeps on the full problem
+		for (n_sweep = 1; n_sweep <= sweep_limit; n_sweep++) {
+			x_prev = x
+			models = CLSPL2(n_b)
+			for (kb = 1; kb <= n_b; kb++) {
+				rs = blocks[kb,1]; re = blocks[kb,2]
+				cs = blocks[kb,3]; ce = blocks[kb,4]
+				mb = re - rs + 1;  pb = ce - cs + 1
+				x_rest = x                             // other blocks
+				x_rest[|rs,cs \ re,ce|] = J(mb,pb,0)
+				bs = (b_row - rowsum(x_rest))[rs::re]                          \
+				     (b_col - colsum(x_rest)')[cs::ce]
+				Ms = J(0,0,.)
+				if (rows(cells)) {
+					inb = (rr :>= rs) :& (rr :<= re) :&
+					      (cc :>= cs) :& (cc :<= ce)
+					if (any(inb)) {                    // the original rows
+						loc = select((rr :- rs) :* pb :+ (cc :- cs) :+ 1, inb)
+						bs  = bs \ select(vals, inb)
+						Ms  = I(mb * pb)[loc, .]
+					}
+				}
+				lbs = colshape(lbm[|rs,cs \ re,ce|], 1)
+				ubs = colshape(ubm[|rs,cs \ re,ce|], 1)
+				models[kb].solve("ap", J(0,0,.), J(0,0,.), Ms, bs, mb, pb,
+				                 1, 1, 0, r, Z, rcond, tolerance,
+				                 iteration_limit, final, cond_tolerance,
+				                 bounded ? lbs : J(0,1,.),
+				                 bounded ? ubs : J(0,1,.), ., scale)
+				x[|rs,cs \ re,ce|]        = models[kb].x
+				replaced[|rs,cs \ re,ce|] = J(mb,pb,
+				    substr(models[kb].step1, 1, 13) == "not converged")
+			}
+			change = max(abs(x - x_prev))
+			if (change < tl * max((1, max(abs(x))))) {
+				conv = 1
+				break
+			}
+		}
+		if (! conv) {
+			n_sweep = sweep_limit
+			printf("{txt}note: Reduced model: the block sweeps did not "       +
+			       "converge in %g sweeps (max change %s); increase "         +
+			       "sweep_limit.\n", n_sweep,
+			       strtrim(strofreal(change, "%10.3e")))
+		}
+		X      = x
+		sweeps = n_sweep
+	}
+
+	// enforce symmetry
+	if (symmetric) {
+		if (m != p) {
+			errprintf("symmetric=True requires a square matrix (m == p).\n")
+			exit(198)
+		}
+		X = 0.5 * (X + X')
+	}
+
+	// (replaced) Replace non-converged and out-of-bound values
+	lbm = colshape(lb, p)
+	ubm = colshape(ub, p)
+	replaced = replaced :| ((lbm :< .) :& (X :< lbm :- tl))                   :|
+	                       ((ubm :< .) :& (X :> ubm :+ tl))
+	if (symmetric) replaced = replaced :| replaced'
+	if (keep)      replaced = J(m,p,0)
+	else {
+		for (rs = 1; rs <= m; rs++) {
+			for (cs = 1; cs <= p; cs++) {
+				if (replaced[rs,cs]) X[rs,cs] = replace_value
+			}
+		}
+	}
+	return(models)
+}
+
+class CLSPL2 scalar _tmpinvl2_get(`CR' models, `RS' k)
+{
+	/*
+		--
+		CLSP = class CLSPL2 scalar _tmpinvl2_get(models, k)
+		                      -  -
+		the k-th (block) model (an element of a class array cannot be
+		assigned in interactive Mata)
+
+		returns: (models[k])                                             (1 x 1)
+	*/
+	return(models[k])
 }
 end
