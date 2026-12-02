@@ -151,4 +151,34 @@ capture tmpinvl2 full, brow(b5) bcol(b5) auditbogus
 assert _rc == 198
 quietly tmpinvl2 full, brow(b5) bcol(b5)
 quietly estat ttest, samplesize(8) seed(42)
+* 2.0.1: r() > 1 with more than one block is an error; the full model
+* recovers the identity
+matrix I4 = I(4)
+matrix b14 = (1 \ 1 \ 1 \ 1)
+matrix M14 = J(4, 16, 0)
+forvalues k = 1/4 {
+    matrix M14[`k', (`k' - 1) * 4 + `k'] = 1
+}
+capture tmpinvl2 3 3, brow(b14) bcol(b14) model(M14) bval(b14)  ///
+    lowerbound(0) r(2)
+assert _rc == 198
+quietly tmpinvl2 full, brow(b14) bcol(b14) model(M14) bval(b14)  ///
+    lowerbound(0) r(2)
+assert mreldif(e(X), I4) < 1e-8
+
+* 2.0.1: the sweeps do not depend on the units
+matrix T4 = (7, 1, 4, 0 \ 1, 8, 2, 4 \ 0, 2, 9, 3 \ 3, 5, 1, 6)
+local n = 0
+foreach s in 1 1e-4 1e-9 1e6 {
+    local ++n
+    matrix brs = T4 * J(4, 1, 1) * `s'
+    matrix bcs = (J(1, 4, 1) * T4)' * `s'
+    matrix bvs = vecdiag(T4)' * `s'
+    quietly tmpinvl2 3 3, brow(brs) bcol(bcs) model(M14) bval(bvs) lowerbound(0)
+    matrix X`n' = e(X) / `s'
+    local sw`n' = "`e(sweeps)'"
+    assert mreldif(X`n', X1) < 1e-6
+    assert "`sw`n''" == "`sw1'"
+}
+
 di as res _n "tmpinvl2: all certification checks passed"

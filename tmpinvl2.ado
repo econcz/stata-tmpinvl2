@@ -1,19 +1,19 @@
-*! version 2.0.0  27nov2026  I I Bolotov
+*! version 2.0.1  02dec2026  I I Bolotov
 program define tmpinvl2, eclass byable(recall)
 	version 15.1
 	/*
-		The Tabular Matrix Problems via Pseudoinverse Estimation (TMPinv) is a
-		two-stage estimation method that reformulates structured table-based
-		systems - such as allocation problems, transaction matrices, and
-		input–output tables - as structured least-squares problems. Based on the
-		Convex Least Squares Programming (CLSP) framework, TMPinv solves systems
-		with row and column constraints, block structure, and optionally reduced
-		dimensionality by (1) constructing a canonical constraint form and
-		applying a pseudoinverse-based projection, with the bounds on the cells
-		enforced exactly, followed by (2) a verified Ridge-type correction (the
-		pure Stata/Mata CLSP implementation, clspl2). The reduced model is
-		estimated by block-coordinate (Gauss–Seidel) sweeps, as in pytmpinv
-		5.0.0.
+		Tabular Matrix Problems via Pseudoinverse Estimation (TMPinv) writes
+		a table with known row and column totals, known cells and bounds on
+		the cells (allocation problems, transaction matrices or input–output
+		tables) as an allocation problem, AP (TM), of Convex Least Squares
+		Programming (CLSP) and estimates it in two steps: (1) a pseudoinverse
+		estimate of the canonical system, with the bounds on the cells
+		enforced exactly; (2) a verified Ridge-type correction (α = 1) by the
+		Mata engine of clspl2. The totals and the known cells are least-squares
+		rows. A reduced model is estimated by block-coordinate (Gauss–Seidel)
+		sweeps over contiguous blocks of the table, as in pytmpinv 5.0.0; the
+		cutoff rcond is applied to each block separately, so that the result
+		depends on the partition.
 
 		Author: Ilya Bolotov, MBA, Ph.D.
 		Date: 27 November 2026
@@ -310,7 +310,7 @@ program define _estat
 	[anything], [															///
 		REDuced(int -1) *													///
 	]
-	_update `reduced'								   // print summary
+	_update `reduced'								   // switch result
 	clspl2   estat `=ustrregexrf(`"`anything'"',"^estat","",1)',     `options'
 end
 
@@ -352,7 +352,7 @@ end
 version 15.1
 cap mata: st_local("v", clspl2_version())
 if _rc {
-	di as err "lclspl2.mlib 2.0.0 or later not found; install clspl2 from "	///
+	di as err "lclspl2.mlib 2.0.1 or later not found; install clspl2 from "	///
 			  "SSC and type {bf:mata mlib index}"
 	exit 3499
 }
@@ -381,17 +381,17 @@ mata set matastrict on
 		--
 		models = `CR' _tmpinvl2(b_row, b_col, S, M, b_val, ..., X, replaced, n)
 		                      -  -
-		The TMPinv estimator of pytmpinv 5.0.0 on the CLSPL2 Mata class (α = 1).
-		The full model is one AP (TM) fit with the bounds on the cells enforced
-		exactly. The reduced model is estimated by block-coordinate (Gauss–
-		Seidel) sweeps: each block is fitted with the other blocks fixed (the
-		totals minus the sums of the other blocks, its known values and its
-		bounds), starting from the minimum-norm table of the totals clipped to
-		the bounds, until the largest change of a cell is below
-		tolerance·max(1, max|x|) or sweep_limit is reached. The cells of a
-		model whose bounded first step did not converge and the cells that
-		violate their bounds by more than `tolerance` (after symmetrization)
-		are replaced by replace_value (marked in `replaced`), unless keep = 1.
+		The TMPinv estimator of pytmpinv 5.0.0 on the CLSPL2 Mata class
+		(α = 1). The full model is one AP (TM) fit with the bounds on the cells
+		enforced exactly. The reduced model is estimated by block-coordinate
+		(Gauss–Seidel) sweeps: each block is fitted to the totals minus the
+		sums of the other blocks, with its known values and bounds, starting
+		from the minimum-norm table of the totals (known cells inserted,
+		clipped to the bounds), until the largest change of a cell is below
+		tolerance·max|x| (tolerance if x = 0) or sweep_limit is reached. Unless
+		keep = 1, the cells of a model whose bounded first step did not converge
+		and the cells that violate their bounds by more than `tolerance` (after
+		symmetrization) are set to replace_value and marked in `replaced`.
 
 		returns: the (block) models (1 × k), X (m × p), replaced (m × p) and
 		         the number of sweeps (missing in the full model)
@@ -402,7 +402,7 @@ mata set matastrict on
 	`RM' x_true, n_obs, x, x_rest, x_prev, Ms, blocks, lbm, ubm, M_diag
 	`CR' models
 
-	// (m), (p) Process the parameters, assert conformity, and get dimensions
+	// (m), (p) Process the parameters, assert conformity and get dimensions
 	if (rows(b_row) < 2 | rows(b_col) < 2) {
 		errprintf("Minimum length for b_row and b_col is 2.\n")
 		exit(198)
@@ -499,6 +499,18 @@ mata set matastrict on
 			          "reduced model.\n")
 			exit(198)
 		}
+		/* the residual-sign refinement (r > 1) builds the slacks of a block  */
+		/* from the residuals of that block, which change between the block   */
+		/* updates, so that the sweeps do not minimize a common objective (a  */
+		/* 4x4 table with unit totals and a known unit diagonal, x >= 0,      */
+		/* gave 0.625 on the diagonal with reduced(3 3) and r(2)); one block  */
+		/* is the full model                                                  */
+		if (r < . & r > 1 & (m > reduced[1] - 1 | p > reduced[2] - 1)) {
+			errprintf("r > 1 (the residual-sign refinement) is not supported " +
+			          "in the reduced model with more than one block; use "    +
+			          "r(1) or the full model.\n")
+			exit(198)
+		}
 		if (sweep_limit >= . | sweep_limit < 1                                 |
 		    sweep_limit != trunc(sweep_limit)) {
 			errprintf("sweep_limit must be a positive whole number.\n")
@@ -506,7 +518,7 @@ mata set matastrict on
 		}
 		m_sub = reduced[1] - 1
 		p_sub = reduced[2] - 1
-		if (zero_diagonal) {                           // not processed by CLSP
+		if (zero_diagonal) {                           // as M rows, not by CLSP
 			M_diag = J(min((m, p)), n, 0)
 			for (k = 1; k <= min((m, p)); k++) M_diag[k, (k-1)*p+k] = 1
 			M      = rows(M) & cols(M) ? M \ M_diag : M_diag
@@ -548,7 +560,7 @@ mata set matastrict on
 		// (lbm), (ubm) Bounds on the cells
 		lbm = colshape(editmissing(lb, -maxdouble()), p)
 		ubm = colshape(editmissing(ub,  maxdouble()), p)
-		// (x) Start: min-norm fit of the totals, known values, bounds
+		// (x) Start: the min-norm fit of the totals, the known values, bounds
 		sh  = (sum(b_col) - sum(b_row)) / (m + p)      // LS shift of totals
 		x   = ((b_row :+ sh) :/ p) * J(1,p,1)                               +
 		      J(m,1,1) * ((b_col' :- sh) :/ m)                             :-
@@ -606,7 +618,9 @@ mata set matastrict on
 				    substr(models[kb].step1, 1, 13) == "not converged")
 			}
 			change = max(abs(x - x_prev))
-			if (change < tl * max((1, max(abs(x))))) {
+			/* relative to the table (1 if it is 0): with max(1, max|x|), a  */
+			/* table in units of 1e-9 stopped after one sweep                */
+			if (change < tl * (max(abs(x)) > 0 ? max(abs(x)) : 1)) {
 				conv = 1
 				break
 			}
