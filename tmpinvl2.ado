@@ -1,4 +1,4 @@
-*! version 2.0.0  27nov2026  I I Bolotov
+*! version 2.0.1  02dec2026  I I Bolotov
 program define tmpinvl2, eclass byable(recall)
 	version 15.1
 	/*
@@ -352,7 +352,7 @@ end
 version 15.1
 cap mata: st_local("v", clspl2_version())
 if _rc {
-	di as err "lclspl2.mlib 2.0.0 or later not found; install clspl2 from "	///
+	di as err "lclspl2.mlib 2.0.1 or later not found; install clspl2 from "	///
 			  "SSC and type {bf:mata mlib index}"
 	exit 3499
 }
@@ -388,7 +388,7 @@ mata set matastrict on
 		totals minus the sums of the other blocks, its known values and its
 		bounds), starting from the minimum-norm table of the totals clipped to
 		the bounds, until the largest change of a cell is below
-		tolerance·max(1, max|x|) or sweep_limit is reached. The cells of a
+		tolerance·max|x| (tolerance if x = 0) or sweep_limit is reached. The cells of a
 		model whose bounded first step did not converge and the cells that
 		violate their bounds by more than `tolerance` (after symmetrization)
 		are replaced by replace_value (marked in `replaced`), unless keep = 1.
@@ -499,6 +499,18 @@ mata set matastrict on
 			          "reduced model.\n")
 			exit(198)
 		}
+		/* the residual-sign refinement (r > 1) builds the slacks of a block  */
+		/* from the residuals of that block, which change between the block   */
+		/* updates, so that the sweeps do not minimize a common objective (a  */
+		/* 4x4 table with unit totals and a known unit diagonal, x >= 0,      */
+		/* gave 0.625 on the diagonal with reduced(3 3) and r(2)); one block  */
+		/* is the full model                                                  */
+		if (r < . & r > 1 & (m > reduced[1] - 1 | p > reduced[2] - 1)) {
+			errprintf("r > 1 (the residual-sign refinement) is not supported " +
+			          "in the reduced model with more than one block; use "    +
+			          "r(1) or the full model.\n")
+			exit(198)
+		}
 		if (sweep_limit >= . | sweep_limit < 1                                 |
 		    sweep_limit != trunc(sweep_limit)) {
 			errprintf("sweep_limit must be a positive whole number.\n")
@@ -606,7 +618,9 @@ mata set matastrict on
 				    substr(models[kb].step1, 1, 13) == "not converged")
 			}
 			change = max(abs(x - x_prev))
-			if (change < tl * max((1, max(abs(x))))) {
+			/* relative to the table (1 if it is 0): with max(1, max|x|), a  */
+			/* table in units of 1e-9 stopped after one sweep                */
+			if (change < tl * (max(abs(x)) > 0 ? max(abs(x)) : 1)) {
 				conv = 1
 				break
 			}
