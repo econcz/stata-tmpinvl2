@@ -1,5 +1,5 @@
 {smcl}
-{* *! version 2.0.1  02dec2026}{...}
+{* *! version 2.1.0  05dec2026}{...}
 {viewerjumpto "Syntax" "tmpinvl2##syntax"}{...}
 {viewerjumpto "Description" "tmpinvl2##description"}{...}
 {viewerjumpto "Methods" "tmpinvl2##methods"}{...}
@@ -24,7 +24,7 @@ constrained allocation problems, based on the L2 norm (i.e. the special case
 {helpb clspl2}: Convex Least Squares Programming (CLSP) is a modular two-step
 estimator for solving underdetermined, ill-posed or structurally constrained
 least-squares problems, based on the L2 norm (i.e. implementing the
-{bf:alpha = 1} special case), version {bf:2.0.0} or later.
+{bf:alpha = 1} special case), version {bf:2.1.0} or later.
 
 {marker syntax}{...}
 {title:Syntax}
@@ -124,8 +124,10 @@ least-squares problems, based on the L2 norm (i.e. implementing the
         cells that violate their bounds by more than
         {bf:tolerance({help real:{it:real}})} after symmetrization (with
         {bf:symmetric}, also their mirror cells) (default {bf:.}). The
-        replaced cells are marked in {cmd:e(replaced)}. Mutually exclusive
-        with {bf:keepestimates}.{p_end}
+        replaced cells are marked in {cmd:e(replaced)}; in the reduced model,
+        a replaced cell sets {cmd:e(converged)} to {bf:0} and
+        {cmd:e(check_residual)} to missing. Mutually exclusive with
+        {bf:keepestimates}.{p_end}
 {synopt :{opt keep:estimates}}Do not replace any cell; {cmd:e(replaced)} is a
         zero matrix.{p_end}
 {synopt :{opt noslacks:ign}}Do not require the slacks of {bf:S} to be
@@ -134,10 +136,13 @@ least-squares problems, based on the L2 norm (i.e. implementing the
 {synopt :{opt scale}}Equilibrate the columns of {bf:A}{bf:Z} to unit L2 norm
         and solve both steps in the scaled variables.{p_end}
 {synopt :{opth sweep:limit(#)}}Maximum number of block sweeps in the reduced
-        model (default {bf:100}). The sweeps stop when the largest change of a
-        cell is below {bf:tolerance({help real:{it:real}})}·max|{bf:X}|
-        ({bf:tolerance()} for a zero table); otherwise, a note is
-        displayed.{p_end}
+        model (default {bf:100}). The sweeps stop when the change of every
+        cell between two sweeps is at most
+        {bf:tolerance({help real:{it:real}})} times its own scale plus a
+        rounding floor (times {it:q}/(1 − {it:q}) while they contract slowly
+        by a factor {it:q}; see {help tmpinvl2##methods:Methods}); otherwise,
+        a note is displayed and the last table is returned
+        ({cmd:e(converged)} = {bf:0}).{p_end}
 
 {syntab:Estimation (first step)}
 {synopt :{opth r:(#)}}Number of refinement iterations of Step 1 (default
@@ -158,9 +163,10 @@ least-squares problems, based on the L2 norm (i.e. implementing the
 {synopt :{opth tol:erance(real)}}Tolerance of the estimator: the convergence
         of the NRMSE between refinement iterations, the bounded least squares
         of Step 1, the verification of Step 2, the bound check of
-        {bf:replacevalue()} and the sweeps of the reduced model. If {bf:-1},
-        the {it:square root of machine epsilon} is applied; otherwise, a
-        number in (0, 1) (default {bf:-1}).{p_end}
+        {bf:replacevalue()} and the stopping rule and the check of the sweeps
+        of the reduced model. If {bf:-1}, the
+        {it:square root of machine epsilon} is applied; otherwise, a number
+        in (0, 1) (default {bf:-1}).{p_end}
 {synopt :{opth iter:ationlimit(#)}}Maximum number of refinement iterations
         and of active-set passes of the bounded Step 1 (beyond which the
         active set is continued). If {bf:0}, the default of {bf:50} is applied
@@ -307,28 +313,71 @@ the known cells inserted and clipped to the bounds.{p_end}
 {phang2}
 {c -} {it:Sweep.} In turn, every block is fitted as an AP (TM) problem to the
 row and column totals minus the sums of the other blocks, with its known
-cells and bounds; {cmd:zerodiagonal} enters as known zeros, {cmd:S} is
-ignored, and {cmd:rcond()} is applied to the singular values of each block
+cells and bounds; {cmd:zerodiagonal} enters as known zeros, {cmd:slackvars()}
+is ignored and {cmd:rcond()} is applied to the singular values of each block
 separately.{p_end}
 
 {phang2}
-{c -} {it:Stop.} The sweeps stop when the largest change of a cell is below
-{cmd:tolerance()}·max|{bf:X}| ({cmd:tolerance()} for a zero table) or after
-{cmd:sweeplimit()} sweeps (with a note); {cmd:e(sweeps)} reports their
-number.{p_end}
+{c -} {it:Stop.} The sweeps stop when the change of every cell between two
+sweeps is at most {cmd:tolerance()} times its own scale, the larger of
+|{it:x}ᵢⱼ| and the terms |{it:b}ₖ| + Σ|{it:x}| of its smallest row, column
+or known value, plus a rounding floor 30·{it:ε}·max(‖{bf:b}‖₂, max|{it:x}|)
+({bf:b}: the totals and the known values), or after {cmd:sweeplimit()}
+sweeps (with a note); {cmd:e(sweeps)} reports their number. A tolerance of
+the largest cell, {cmd:tolerance()}·max|{bf:X}| (until version 2.0.1),
+stopped the 4 × 4 table diag(10⁸, 1, 1, 1), with its diagonal known,
+{bf:x} ≥ 0 and blocks {bf:3 3}, after 23 sweeps at 1.40, 0.82 and 0.82 on the
+unit diagonal instead of 1 (in every unit).{p_end}
+
+{phang2}
+{c -} {it:Slow contraction.} While the last three sweeps contract steadily by
+a factor {it:q} (0.5 ≤ {it:q} < 1), a change within tolerance can still leave
+a distance of about {it:q}/(1 − {it:q}) times it to the fit, so that the
+change times {it:q}/(1 − {it:q}) must meet the rule; the table is then
+extrapolated along the last sweep by {it:q}/(1 − {it:q}) (clipped to the
+bounds), the extrapolation is undone if the next sweep changes the table more
+than the last one did, and the sweep from it does not end the sweeps.{p_end}
+
+{phang2}
+{c -} {it:Check.} When the sweeps stop, every total and known value of the
+table is compared with its tolerance, √{cmd:tolerance()} times its terms (as
+the row check of CLSP) plus 4 times the tolerances of the stopping rule of
+its cells. If one is unmet while the row and column totals agree (their sums
+differ by at most the smallest tolerance of a total), a note is displayed:
+known values or bounds conflict with the totals, or the sweeps stopped far
+from the fit. Totals that disagree cannot be met by any table, and their
+least-squares fit, as in the full model, is not noted.{p_end}
+
+{phang2}
+{c -} {it:Convergence results.} {cmd:e(converged)} is {bf:1} if the sweeps
+met the stopping rule, every block fit of the last sweep converged and no
+cell was replaced; it does not cover the totals and known values (an
+inconsistent table also converges). {cmd:e(check_change)} is the stopping
+criterion of the last sweep (the largest change of a cell in units of its
+tolerance, times {it:q}/(1 − {it:q}) of a slow contraction), and
+{cmd:e(check_residual)} the largest residual of a total or known value of
+{cmd:e(X)} in units of its tolerance (≤ 1: met). They are displayed below the
+summary of a block.{p_end}
 
 {phang2}
 {c -} {it:Convergence.} If every block keeps the nonzero singular directions
 needed for its least-squares update, the sweeps converge toward a
 least-squares fit of the full problem, but not necessarily toward the
 minimum-norm (Step 2) solution of the full model. Because {cmd:rcond()} acts
-on each block, the result depends on the partition. The stopping threshold
-is relative, but the number of sweeps can still change with the units of the
-table.{p_end}
+on each block, the result depends on the partition. The number of sweeps
+depends on the problem (a few to a few dozen in the examples); the tolerances
+scale with the cells, the totals and the known values, so that the units of
+the table hardly change it (the 4 × 4 table above takes the same number of
+sweeps in units of 10⁻⁹, 1 and 10⁶).{p_end}
 
 {pstd}
 {bf:Symmetric tables and replaced cells.} With {cmd:symmetric}, the estimate
-is averaged with its transpose after the fit, ({bf:X} + {bf:X}ᵀ)/2. Then the
+is averaged with its transpose after the fit, ({bf:X} + {bf:X}ᵀ)/2: for a
+symmetric problem ({cmd:brow()} = {cmd:bcol()}, symmetric known values and
+bounds), the average is again a least-squares fit, but, like the sweeps, not
+necessarily the one of the full model. {cmd:e(check_residual)} describes the
+symmetrized table (which can miss a known value whose mirror cell differs, as
+in the full model), the note of the check the table of the sweeps. Then the
 cells of a full model or block whose Step 1 did not converge and the cells
 that violate a bound by more than {cmd:tolerance()} (with {cmd:symmetric},
 also their mirror cells) are set to {cmd:replacevalue()} in {cmd:e(X)} and
@@ -425,27 +474,26 @@ For a Python-based Stata alternative, which solves Step 2 for any
 {it:α} ∈ [0, 1] and chooses {it:α} by cross-validation, consult
 {helpb tmpinv}; for a wrapper with pre- and postestimation options, consult
 {helpb tmpinvi}. For {it:α} = 1, {cmd:tmpinvl2} and {helpb tmpinv} give the
-same results (up to the solver accuracy of {helpb tmpinv}).
+same results (up to the solver accuracy of {helpb tmpinv}; in the reduced
+model, up to the tolerances of the sweeps, whose number can then differ by a
+few, since the stopping rule and the extrapolation react to rounding
+differences of the block fits).
 
 {pstd}
 The same estimator is available in Python
 ({browse "https://pypi.org/project/pytmpinv/":pytmpinv}), R
 ({browse "https://cran.r-project.org/package=rtmpinv":rtmpinv}), Julia
 ({browse "https://github.com/econcz/TMPinv.jl":TMPinv.jl}, a port of rtmpinv)
-and MATLAB ({browse "https://github.com/econcz/mtmpinvl2":mtmpinvl2}); their
-READMEs contain the same examples with their output. The Python and R
-packages solve Step 2 for any {it:α} ∈ [0, 1].
+and MATLAB ({browse "https://github.com/econcz/mtmpinvl2":mtmpinvl2}), whose
+Julia and MATLAB ports follow the CLSP 5.0 methodology; their READMEs contain
+similar examples with their output (examples with random data differ by the
+random-number generator). The Python and R packages solve Step 2 for any {it:α}
+∈ [0, 1].
 
 {pstd}
-To ensure cross-platform reproducibility, all CLSP implementations use a
-{bf:modified condition number function} based on singular values, with a
-relative cutoff equal to {bf:condtolerance * the largest singular value}.
-
-{pstd}
-{cmd:e(seed)} is stored with three significant digits (e.g. {bf:1.23e+08}),
-and {cmd:estat ttest} without {cmd:seed()} reads it back, so that the
-default seed of a later call is effectively 123000000. Specify {cmd:seed()}
-for a reproducible sample.
+For reproducibility across platforms, all CLSP implementations compute the
+condition numbers from the singular values above the relative cutoff
+{cmd:condtolerance()}·{it:σ}ₘₐₓ.
 
 {marker examples}{...}
 {title:Examples}
@@ -472,7 +520,7 @@ for a reproducible sample.
         {cmd:. mata:            st_matrix("brow", b_row)}
         {cmd:. mata: b_col  =  quadcolsum(X_true)'}
         {cmd:. mata:            st_matrix("bcol", b_col)}
-        {cmd:. mata: b_val  =         vec(X_true)[idx,.]}
+        {cmd:. mata: b_val  =        vec(X_true')[idx,.]}
         {cmd:. mata:            st_matrix("bval", b_val)}
         {cmd:. local l      = 0}
         {cmd:. local u      = .}
@@ -481,19 +529,20 @@ for a reproducible sample.
 
         * results
         {cmd:. display "true X:"}
-        {cmd:. matlist X_true}
+        {cmd:. matlist X_true, nohalf}
         {cmd:. display "X_hat: "}
-        {cmd:. matlist e(X)}
+        {cmd:. matlist e(X), nohalf}
         {cmd:. mata: ss_res = }{...}
 {cmd:sum((st_matrix("X_true")  - st_matrix("e(X)"))         :^2)}
         {cmd:. mata: ss_tot = }{...}
 {cmd:sum((st_matrix("X_true") :- mean(st_matrix("X_true"))) :^2)}
         {cmd:. mata: st_numscalar("r2_user", 1 - ss_res/ss_tot)}
         {cmd:. di as res %-32s "R2_user_defined:" %5.4f r2_user}
-        {cmd:. estat ttest, samplesize(30) seed(`seed') distribution(normal)}
+        {cmd:. estat ttest, samplesize(30) seed(`seed')}
 
         * AP (TM), based on a trade matrix, with a zero diagonal and 20% of
-        * known values (computation is slow)
+        * known values, as a reduced model of (20, 20), as in Example 4 of the
+        * pytmpinv README
         {cmd:. clear}
         {cmd:. local seed = 123456789}
         {cmd:. set   seed  `seed'}
@@ -501,7 +550,7 @@ for a reproducible sample.
         * sample (dataset)
         {cmd:. local m      = 40}
         {cmd:. local p      = 40}
-        {cmd:. mata: X_true =     rnormal(`m', `p',  0,  1 )}
+        {cmd:. mata: X_true = abs(rnormal(`m', `p',  0,  1))}
         {cmd:. mata:                _diag(X_true, 0)}
         {cmd:. mata:            st_matrix("X_true", X_true)}
         {cmd:. mata: P      =       order(runiform(`m' * `p', 1), 1) }
@@ -514,26 +563,29 @@ for a reproducible sample.
         {cmd:. mata:            st_matrix("brow", b_row)}
         {cmd:. mata: b_col  =  quadcolsum(X_true)'}
         {cmd:. mata:            st_matrix("bcol", b_col)}
-        {cmd:. mata: b_val  =         vec(X_true)[idx,.]}
+        {cmd:. mata: b_val  =        vec(X_true')[idx,.]}
         {cmd:. mata:            st_matrix("bval", b_val)}
         {cmd:. local l      = 0}
         {cmd:. local u      = .}
         {cmd:. local LHS    }{...}
-{cmd:"brow(brow) bcol(bcol) bval(bval) model(M) zerod sym"}
+{cmd:"brow(brow) bcol(bcol) bval(bval) model(M) exactdiagonal"}
         {cmd:. quiet tmpinvl2 20 20, `LHS' lower(`l') upper(`u') r(1)}
 
         * results
+        {cmd:. display "sweeps = " e(sweeps) ", converged = " }{...}
+{cmd:e(converged) ", change = " %6.4f e(check_change) ", residual = " }{...}
+{cmd:%6.4f e(check_residual)}
         {cmd:. display "true X:"}
-        {cmd:. matlist X_true}
+        {cmd:. matlist X_true, nohalf}
         {cmd:. display "X_hat: "}
-        {cmd:. matlist e(X)}
+        {cmd:. matlist e(X), nohalf}
         {cmd:. mata: ss_res = }{...}
 {cmd:sum((st_matrix("X_true")  - st_matrix("e(X)"))         :^2)}
         {cmd:. mata: ss_tot = }{...}
 {cmd:sum((st_matrix("X_true") :- mean(st_matrix("X_true"))) :^2)}
         {cmd:. mata: st_numscalar("r2_user", 1 - ss_res/ss_tot)}
         {cmd:. di as res %-32s "R2_user_defined:" %5.4f r2_user}
-        {cmd:. estat ttest, samplesize(30) seed(`seed') distribution(normal)}
+        {cmd:. estat ttest, samplesize(30) seed(`seed')}
 
         * AP (TM) 3 x 3 with known row and column sums: lower, upper and
         * cell-specific bounds
@@ -541,16 +593,16 @@ for a reproducible sample.
         {cmd:. matrix brow = (1 \ 10 \ 10)}
         {cmd:. matrix bcol = (1 \ 10 \ 10)}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol)}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol) lower(0)}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
         {cmd:. display "step1: " e(step1) ", rho = " %6.4f e(rho)}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol) }{...}
 {cmd:lower(0 0 0 0 0 0 0 0 5) upper(. . . . 4.5 . . . 5)}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
         {cmd:. display "step1: " e(step1) ", rho = " %6.4f e(rho)}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol) lower(0) upper(4.6)}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
         {cmd:. display "step1: " e(step1) ", rho = " %6.4f e(rho) }{...}
 {cmd:", residual = " %6.4f e(residual)}
 
@@ -559,11 +611,11 @@ for a reproducible sample.
         {cmd:. matrix brow = (10 \ 1 \ 1)}
         {cmd:. matrix bcol = (10 \ 1 \ 1)}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol) lower(0) zerodiagonal}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
         {cmd:. display "zerodiagonal: rho = " %6.4f e(rho)}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol) lower(0) }{...}
 {cmd:exactdiagonal}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
         {cmd:. display "exactdiagonal: rho = " %6.4f e(rho)}
 
         * AP (TM) 5 x 5 trade matrix with a zero diagonal and feasible totals
@@ -584,11 +636,11 @@ for a reproducible sample.
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol)}
         {cmd:. display "unbounded: rho = " %6.4f e(rho) ", final = " }{...}
 {cmd:e(final_status) ", solver = " e(solver)}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol) lower(0)}
         {cmd:. display "x >= 0: rho = " %6.4f e(rho) ", final = " }{...}
 {cmd:e(final_status) ", solver = " e(solver)}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
 
         * AP (TM) 5 x 5 with x >= 0 and 6 noisy known values (an inconsistent
         * system), followed by the results
@@ -603,7 +655,7 @@ for a reproducible sample.
 {cmd:st_matrix("bcol", colsum(X_true)')}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol) bval(bval) }{...}
 {cmd:model(M) lower(0)}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
         {cmd:. display "rho = " %6.4f e(rho) ", residual = " %6.4f }{...}
 {cmd:e(residual) ", rank = " e(rank)}
         {cmd:. display "step1: " e(step1) ", rho: " e(rho_source) }{...}
@@ -619,11 +671,11 @@ for a reproducible sample.
         {cmd:. matrix bcol = (3 \ 5 \ 4)}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol) lower(0) }{...}
 {cmd:upper(. 0.1 . . . . . . .) symmetric}
-        {cmd:. matlist e(X), format(%9.4f)}
-        {cmd:. matlist e(replaced)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
+        {cmd:. matlist e(replaced), nohalf}
         {cmd:. quiet tmpinvl2 full, brow(brow) bcol(bcol) lower(0) }{...}
 {cmd:upper(. 0.1 . . . . . . .) symmetric keepestimates}
-        {cmd:. matlist e(X), format(%9.4f)}
+        {cmd:. matlist e(X), format(%9.4f) nohalf}
 
 {marker results}{...}
 {title:Stored results}
@@ -674,9 +726,22 @@ for a reproducible sample.
 {synopt:{cmd:e(bound_error)}}largest bound violation of {bf:z}{p_end}
 {synopt:{cmd:e(eq_error)}}equality error ‖{bf:A}ₖ{bf:z} − {bf:w}*‖₂ of
        Step 2 (missing with {bf:nofinal}){p_end}
+{synopt:{cmd:e(converged)}}reduced model: {bf:1} if the sweeps met their
+       stopping rule within {bf:sweeplimit()}, every block fit of the last
+       sweep converged and no cell was replaced, {bf:0} otherwise (missing in
+       the full model); the totals and the known values are not part of it
+       (see {cmd:e(check_residual)}){p_end}
+{synopt:{cmd:e(check_change)}}reduced model: the stopping criterion of the
+       last sweep, the largest change of a cell in units of its tolerance,
+       times {it:q}/(1 − {it:q}) of a slow contraction (≤ 1: settled; missing
+       in the full model){p_end}
+{synopt:{cmd:e(check_residual)}}reduced model: the largest residual of a
+       total or known value of {cmd:e(X)} in units of its tolerance (≤ 1:
+       met; missing if a cell was replaced and in the full model){p_end}
 {p 8 8 2}(the scalars and macros of the CLSP model and all matrices except
 {cmd:e(X)} and {cmd:e(replaced)} refer to the full model or to the block at
-{cmd:e(model_i)}){p_end}
+{cmd:e(model_i)}; {cmd:e(sweeps)}, {cmd:e(converged)}, {cmd:e(check_change)}
+and {cmd:e(check_residual)} to the whole table){p_end}
 
 {p2col 5 23 26 2: Macros}{p_end}
 {synopt:{cmd:e(cmdline)}}command as typed{p_end}
@@ -699,10 +764,11 @@ for a reproducible sample.
        {bf:skipped} or {bf:fallback: }{it:reason}){p_end}
 {synopt:{cmd:e(solver)}}solver of Step 2 ({bf:dual Newton (Mata)} or
        {bf:none (anchor feasible)}; empty with {bf:nofinal}){p_end}
-{synopt:{cmd:e(polish)}}{bf:n/a} (no polish step; empty with
-       {bf:nofinal}){p_end}
-{synopt:{cmd:e(seed)}}random seed of the t-test sample (three significant
-       digits){p_end}
+{synopt:{cmd:e(polish)}}{bf:True} if the solution of Step 2 was polished
+       (on its active set or, with a diagonal {bf:Z}, to the exact
+       minimizer), {bf:False} otherwise (also for a feasible anchor); empty
+       with {bf:nofinal}{p_end}
+{synopt:{cmd:e(seed)}}random seed of the t-test sample{p_end}
 {synopt:{cmd:e(distribution)}}distribution of the simulated right-hand sides
        of the t-test{p_end}
 
@@ -819,9 +885,20 @@ The notes, their meaning and remedies:
 full model to use signed slacks.{p_end}
 
 {phang}{bf:note: Reduced model: the block sweeps did not converge in …}
-{bf:sweeps (…); increase sweep_limit.}{p_end}
-{pmore}The last table is returned; it may not reproduce the totals.
+{bf:sweeps (largest change of a cell … times its tolerance…); increase}
+{bf:sweep_limit.}{p_end}
+{pmore}The last table is returned ({cmd:e(converged)} = {bf:0}); it may not
+reproduce the totals. The change is reported in units of the tolerance of
+the cell (and times {it:q}/(1 − {it:q}) of a slow contraction).
 {it:Remedy:} increase {cmd:sweeplimit()} or use larger blocks.{p_end}
+
+{phang}{bf:note: Reduced model: after … sweeps, a total or known value of}
+{bf:the table is unmet by … times its tolerance, although the row and}
+{bf:column totals agree (…); compare with the full model.}{p_end}
+{pmore}Known values or bounds that conflict with the totals, or sweeps that
+stopped far from the fit ({cmd:e(check_residual)} > 1). {it:Remedy:}
+compare with the full model ({bf:full}), whose least-squares fit shows
+whether the data conflict.{p_end}
 
 {phang}{bf:note: Bounded least-squares active set did not converge}
 {bf:(iteration_limit); the active set was continued (<N> passes)}{p_end}
@@ -876,6 +953,13 @@ may still be met exactly. Exact restrictions are available only as bounds
 (non-negativity, upper limits, fixed cells by equal bounds,
 {cmd:exactdiagonal}); signed slacks ({cmd:slackvars()}) make a total an
 inequality only on its feasible side.{p_end}
+{phang}{c -} {bf:Residual signs across implementations.} With {cmd:r()} > 1,
+a model row for a known cell or a zero diagonal can have a residual near
+zero, also one at the rounding of large cells in the same row or column
+(about {it:ε} times the largest values). Rounding can change the sign used in
+the next fit, so {cmd:tmpinvl2}, {bf:pytmpinv} and {bf:rtmpinv} can return
+substantially different cell estimates. The default {cmd:r(1)} skips this
+refinement (see {help clspl2##limitations:Limitations in clspl2}).{p_end}
 {phang}{c -} {bf:Reduced model.} If every block keeps the nonzero singular
 directions needed for its least-squares update (as with the default cutoff),
 the sweeps of a reduced model converge toward a least-squares fit of the full
@@ -884,10 +968,14 @@ full model, so that the estimate differs from the full-model estimate when
 the least-squares solution is not unique. A cutoff {cmd:rcond()} applies to
 the singular values of each block separately, so that the sweeps then fit
 another objective than the full model with the same cutoff, and the result
-depends on the partition. The stopping threshold is relative to max|{bf:X}|,
-but the number of sweeps can still change with the units. The convergence is
-linear and can be slow (one CLSP fit per block and sweep); reaching
-{cmd:sweeplimit()} issues a note. The model rows must select cells, signed
+depends on the partition. The tolerances of the sweeps scale with the cells,
+the totals and the known values, so that the units of the table hardly
+change the number of sweeps. The convergence is linear and can be slow (one
+CLSP fit per block and sweep): the stopping rule allows for a slow
+contraction, the extrapolation shortens it, reaching {cmd:sweeplimit()}
+issues a note, and a total or known value left unmet although the totals
+agree issues another ({cmd:e(check_residual)}). The model rows must select
+cells, signed
 slacks are ignored, grouped totals ({it:i}, {it:j} > 1) and {cmd:r()} > 1
 with more than one block are errors, and the stored diagnostics refer to the
 block fits of the last sweep only ({cmd:e(model_i)},
@@ -913,6 +1001,50 @@ are computed and stored. Larger tables require the reduced model or another
 method.{p_end}
 
 {marker whatsnew}{...}
+{title:What's new in version 2.1.0}
+
+{pstd}
+Version 2.1.0 ports the reduced model of {bf:pytmpinv} 5.1.0 to Mata:
+
+{p 8 10 2}
+- the sweeps stopped when the largest change of a cell was below
+{bf:tolerance()}·max|{bf:X}|, a tolerance of the largest cell, so that small
+cells next to large ones could stop far from the fit, converged and without a
+note (the 4 × 4 table diag(10⁸, 1, 1, 1) with its diagonal known, {bf:x} ≥ 0
+and blocks {bf:3 3} stopped after 23 sweeps at 1.40, 0.82 and 0.82 on the unit
+diagonal instead of 1). The sweeps now stop when the change of every cell is at
+most {bf:tolerance()} times its own scale plus a rounding floor and, while they
+contract steadily by a factor {it:q}, when the change times {it:q}/(1 − {it:q})
+is; such a contraction is extrapolated along the last sweep. The table above now
+meets its diagonal after 27 sweeps, and Example 4 of the {bf:pytmpinv} README
+takes 11 sweeps instead of 31 (known values met to 3.8·10⁻¹⁰ instead of
+6.7·10⁻⁸), as in {bf:pytmpinv};{p_end}
+{p 8 10 2}
+- when the sweeps stop, every total and known value is checked, and a note
+is displayed if one is unmet while the row and column totals agree; the note
+at {bf:sweeplimit()} reports the largest change of a cell in units of its
+tolerance;{p_end}
+{p 8 10 2}
+- new stored results {cmd:e(converged)}, {cmd:e(check_change)} and
+{cmd:e(check_residual)} (missing in the full model), displayed below the
+summary of a block of a reduced model;{p_end}
+{p 8 10 2}
+- {cmd:lowerbound()}, {cmd:upperbound()} and {cmd:replacevalue()} keep the
+numbers as typed, at full double precision; read as a {it:numlist}, they were
+rounded to 13 significant digits (a fixed bound of 1866501084.0716588 became
+1866501084.072, and another unknown of the same fit moved by 10⁻³); ranges such
+as {bf:0/5} are expanded as before;{p_end}
+{p 8 10 2}
+- results of an earlier fit are no longer kept in {cmd:e()}: a full-model fit
+after a reduced one kept its {cmd:e(reduced)};{p_end}
+{p 8 10 2}
+- {cmd:e(seed)} is stored with all its digits (it had three, e.g.
+{bf:1.23e+08}, so that a later {cmd:estat ttest} without {cmd:seed()} used
+the seed 123000000 instead of 123456789);{p_end}
+{p 8 10 2}
+- requires {helpb clspl2} 2.1.0 ({bf:lclspl2.mlib}), the Mata port of
+{bf:pyclsp} 5.1.0, for the fits of the full model and of the blocks.{p_end}
+
 {title:What's new in version 2.0.1}
 
 {pstd}
@@ -921,16 +1053,17 @@ Version 2.0.1 fixes the defects found in an external review:
 {p 8 10 2}
 - in the reduced model with more than one block, {bf:r()} > 1 is an error
 (code 198): the blocks built their slacks from their own residuals, so that
-the sweeps did not minimize a common objective;
+the sweeps did not minimize a common objective;{p_end}
 
 {p 8 10 2}
 - the sweeps stop when the largest change of a cell is below
 {bf:tolerance()}·max|{bf:X}| (instead of max(1, max|{bf:X}|)): the threshold
 scales with the table, which fixes the premature stop in small units (the
-number of sweeps can still change with the units);
+number of sweeps can still change with the units);{p_end}
 
 {p 8 10 2}
-- requires {bf:lclspl2.mlib} 2.0.1 (the bound tolerance of the first step).
+- requires {bf:lclspl2.mlib} 2.0.1 (the bound tolerance of the first
+step).{p_end}
 
 {title:What's new in version 2.0.0}
 
@@ -960,11 +1093,11 @@ only if it is the requested block, and a quoted {bf:saving()} path (e.g. with
 spaces) is accepted and kept in {cmd:e(cmdline)};{p_end}
 {p 8 10 2}
 - new options {bf:exactdiagonal}, {bf:noslacksign} (the slacks of {bf:S} are
-non-negative by default), and {bf:scale};{p_end}
+non-negative by default) and {bf:scale};{p_end}
 {p 8 10 2}
 - new stored results of the CLSP model: {cmd:e(rank)}, {cmd:e(rho)},
 {cmd:e(residual)}, {cmd:e(zhat0)}, {cmd:e(x_lb)}, {cmd:e(x_ub)}, the statuses
-of both steps, and the achieved errors; the summary of a block displays the
+of both steps and the achieved errors; the summary of a block displays the
 number of sweeps;{p_end}
 {p 8 10 2}
 - an unknown option produces an error instead of being ignored,
@@ -993,4 +1126,5 @@ Bolotov, I. (2026). TMPINVL2: Stata module solving Tabular Matrix Problems via
 {p 8 8 2}
     Bolotov, I. (2025). CLSP: Linear Algebra Foundations of a Modular Two-Step
     Convex Optimization-Based Estimator for Ill-Posed Problems. Mathematics,
-    13, 3476. Available from {browse "https://doi.org/10.3390/math13213476"}.
+    13(21), 3476. Available from
+    {browse "https://doi.org/10.3390/math13213476"}.
